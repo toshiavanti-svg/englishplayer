@@ -67,3 +67,25 @@ label { display:block; font-weight:700; font-size:14px; margin:10px 0 4px; }
   textarea { min-height: 420px; font-size:17px; }
   .edit-wrap { max-width: 820px; margin: 0 auto; }
 }
+
+.mswitch { margin: 0 0 12px; } .mswitch button { min-height:46px; font-size:15px; }
+.row2 { display:flex; justify-content:space-between; align-items:center; }
+.pbar { height:12px; border-radius:6px; background:#e3ecea; overflow:hidden; margin-top:8px; }
+.pbar > i { display:block; height:100%; background:linear-gradient(90deg,#1b998b,#5aa469); border-radius:6px; transition:width .3s; }
+.hint.ok { background:#e3f6f3; color:#0b6b5f; }
+.mcard { background:#fff; border:1.5px solid var(--line); border-left:7px solid #c6d3d0; border-radius:16px; padding:12px 14px; margin:0 0 10px; box-shadow:0 2px 8px rgba(27,43,52,.05); }
+.mcard.done { border-left-color:var(--acc); background:#f6fcfb; }
+.mtop { display:flex; justify-content:space-between; align-items:center; font-size:13px; color:var(--soft); }
+.mtop .no { font-weight:800; } .badge { font-weight:700; } .mcard.done .badge { color:var(--acc); }
+.mtext { display:block; width:100%; text-align:left; background:none; border:0; padding:6px 0 10px; font-size:18px; line-height:1.7; }
+.masked { color:#44525a; letter-spacing:.02em; word-spacing:.1em; font-family: ui-monospace, Menlo, monospace; font-size:16px; }
+.mbtns { display:flex; gap:8px; flex-wrap:wrap; }
+.mbtns .btn { min-height:42px; flex:1; padding:0 10px; font-size:14px; }
+.mbtns .btn.on { background:#e3f6f3; border-color:var(--acc); color:#0b6b5f; }
+.tpanel { margin-top:12px; padding-top:12px; border-top:1.5px dashed var(--line); }
+.tpanel textarea { min-height:90px; margin:8px 0; font-size:17px; }
+.score { font-weight:800; font-size:18px; margin-bottom:6px; } .score.pass { color:var(--acc); }
+.diff { line-height:2.1; font-size:17px; margin-bottom:8px; }
+.w { padding:2px 6px; border-radius:6px; margin-right:2px; }
+.w.ok { background:#e3f6f3; } .w.wrong { background:#fde4df; color:#a0301b; } .w.missing { background:#fff1cf; color:#8a5200; } .w.extra { background:#e8ecee; color:#66767e; }
+@media (min-width: 900px) { #msents { max-width: 820px; } .mtext { cursor:pointer; } }

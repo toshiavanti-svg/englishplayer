@@ -1,4 +1,4 @@
-import { createStore, splitSentences, buildQueue } from './store.js';
+import { createStore, splitSentences, buildQueue, diffWords, maskSentence } from './store.js';
 import { createPlayer } from './player.js';
 
 const store = createStore(localStorage);
@@ -6,7 +6,7 @@ const synth = window.speechSynthesis;
 const $app = document.getElementById('app');
 const $bar = document.getElementById('bar');
 const $warn = document.getElementById('warn');
-const state = { view: 'list', id: null, cursor: 0, now: -1, playing: false };
+const state = { view: 'list', id: null, cursor: 0, now: -1, playing: false, memo: false, level: 'full', onlyTodo: false, reveal: new Set(), testing: null };
 let settings = store.getSettings();
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -55,12 +55,12 @@ function renderList() {
       <button class="tcard" data-id="${t.id}">
         <div class="n">${esc(t.title)}</div>
         <div class="p">${esc(t.body.replace(/\s+/g, ' '))}</div>
-        <div class="m">${splitSentences(t.body).length}文 ・ ★${t.marks.length}</div>
+        <div class="m">${splitSentences(t.body).length}文 ・ ★${t.marks.length} ・ 暗記済み ${(() => { const ss = splitSentences(t.body); return ss.filter((x) => t.learned.includes(x)).length; })()}/${splitSentences(t.body).length}</div>
       </button>`).join('') : '<div class="empty">まだありません。<br>自分で作った英語を貼り付けて、聴いてみましょう。</div>'}</div>
     ${texts.length ? '<p><button class="btn" id="export">データを書き出す（バックアップ）</button></p>' : ''}
     <div class="dateline">データはこの端末の中だけに保存されます。</div>`;
   document.getElementById('new').onclick = () => { state.id = null; state.view = 'edit'; render(); };
-  $app.querySelectorAll('.tcard').forEach((b) => { b.onclick = () => { state.id = b.dataset.id; state.cursor = 0; state.view = 'play'; render(); }; });
+  $app.querySelectorAll('.tcard').forEach((b) => { b.onclick = () => { state.id = b.dataset.id; state.cursor = 0; state.memo = false; state.testing = null; state.reveal = new Set(); state.view = 'play'; render(); }; });
   const ex = document.getElementById('export');
   if (ex) ex.onclick = () => {
     const a = document.createElement('a');
@@ -108,9 +108,15 @@ const REPEATS = [1, 2, 3, 5, 10];
 const GAPS = [[0, 'なし'], [1000, '1秒'], [2000, '2秒'], [4000, '4秒']];
 const pills = (key, opts, fmt) => `<div class="pills">${opts.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, fmt ? fmt(o) : o]; return `<button data-k="${key}" data-v="${v}" class="${settings[key] === v ? 'on' : ''}">${l}</button>`; }).join('')}</div>`;
 
+const modeSwitch = () => `<div class="pills mswitch"><button data-memo="false" class="${!state.memo ? 'on' : ''}">🎧 聴く</button><button data-memo="true" class="${state.memo ? 'on' : ''}">🧠 暗記</button></div>`;
+function bindModeSwitch() {
+  $app.querySelectorAll('[data-memo]').forEach((b) => { b.onclick = () => { state.memo = b.dataset.memo === 'true'; state.testing = null; player.stop(); renderPlay(); }; });
+}
+
 function renderPlay() {
   const t = current();
   if (!t) { state.view = 'list'; render(); return; }
+  if (state.memo) { renderMemo(t); return; }
   const sents = splitSentences(t.body);
   const marked = new Set(sents.map((s, i) => (t.marks.includes(s) ? i : -1)).filter((i) => i >= 0));
   const voices = getVoices();
@@ -118,6 +124,7 @@ function renderPlay() {
   state.cursor = Math.min(state.cursor, Math.max(0, sents.length - 1));
   $app.innerHTML = `
     <div class="top"><button class="btn" id="back">← 一覧</button><div class="t">${esc(t.title)}</div><button class="btn" id="edit">✎ 編集</button></div>
+    ${modeSwitch()}
     ${!synth || !voices.length ? '<div class="hint">英語の声が見つかりません。iPhoneの「設定 → アクセシビリティ → 読み上げコンテンツ → 声」で英語の声を追加してください。</div>' : ''}
     <div class="cols"><aside>
     <div class="card">
@@ -140,6 +147,7 @@ function renderPlay() {
 
   document.getElementById('back').onclick = () => { state.view = 'list'; render(); };
   document.getElementById('edit').onclick = () => { state.view = 'edit'; render(); };
+  bindModeSwitch();
   $app.querySelectorAll('[data-k]').forEach((b) => {
     b.onclick = () => { const v = b.dataset.v; saveSettings({ [b.dataset.k]: v === 'true' ? true : v === 'false' ? false : Number(v) }); renderPlay(); };
   });
@@ -195,7 +203,7 @@ function moveCursor(d) {
   rows[state.cursor].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 document.addEventListener('keydown', (e) => {
-  if (state.view !== 'play' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (state.view !== 'play' || state.memo || e.metaKey || e.ctrlKey || e.altKey) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   const row = () => $app.querySelector(`.sent[data-i="${state.cursor}"]`);
   if (e.key === ' ') { e.preventDefault(); if (e.repeat) return; if (player.isPlaying()) player.stop(); else state.playFn(); }
@@ -207,6 +215,86 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keyup', (e) => {
   if (state.view === 'play' && e.key === ' ' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) e.preventDefault();
 });
+
+// ---- 暗記 ----
+const LEVELS = [['full', '見える'], ['cloze', '穴あき'], ['initial', '頭文字'], ['hidden', '隠す']];
+function renderMemo(stale) {
+  const t = current() || stale; // 保存後に呼ばれても最新の記録を使う
+  $bar.hidden = true; document.body.classList.remove('hasbar');
+  const sents = splitSentences(t.body);
+  const learned = new Set(sents.filter((s) => t.learned.includes(s)));
+  const pct = sents.length ? Math.round((learned.size / sents.length) * 100) : 0;
+  const shown = (s, i) => {
+    if (state.reveal.has(i) || state.level === 'full') return esc(s);
+    if (state.level === 'hidden') return '<span class="masked">（隠しています　タップで見る）</span>';
+    return `<span class="masked">${esc(maskSentence(s, state.level))}</span>`;
+  };
+  $app.innerHTML = `
+    <div class="top"><button class="btn" id="back">← 一覧</button><div class="t">${esc(t.title)}</div><button class="btn" id="edit">✎ 編集</button></div>
+    ${modeSwitch()}
+    <div class="card">
+      <div class="row2"><div><b>暗記済み ${learned.size} / ${sents.length}文</b></div><div class="dateline">${pct}%</div></div>
+      <div class="pbar"><i style="width:${pct}%"></i></div>
+      <div class="srow" style="margin-top:12px"><div class="l">表示</div><div class="pills">${LEVELS.map(([v, l]) => `<button data-level="${v}" class="${state.level === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="srow"><div class="pills"><button data-todo="false" class="${!state.onlyTodo ? 'on' : ''}">全部の文</button><button data-todo="true" class="${state.onlyTodo ? 'on' : ''}">まだの文だけ</button></div></div>
+    </div>
+    ${learned.size === sents.length && sents.length ? '<div class="hint ok">全部暗記できました！ 🎉 日をあけて、もう一度テストしてみましょう。</div>' : ''}
+    <div id="msents">${sents.map((s, i) => ({ s, i })).filter(({ s, i }) => !state.onlyTodo || !learned.has(s) || (state.testing && state.testing.i === i)).map(({ s, i }) => `
+      <div class="mcard ${learned.has(s) ? 'done' : ''}" data-i="${i}">
+        <div class="mtop"><span class="no">${i + 1}</span><span class="badge">${learned.has(s) ? '✓ 暗記済み' : 'まだ'}</span></div>
+        <button class="mtext" data-reveal>${shown(s, i)}</button>
+        <div class="mbtns">
+          <button class="btn" data-say>🔊 聴く</button>
+          <button class="btn primary" data-test>✎ テスト</button>
+          <button class="btn ${learned.has(s) ? 'on' : ''}" data-self>${learned.has(s) ? '✓ 言えた（取消）' : '言えた'}</button>
+        </div>
+        ${state.testing && state.testing.i === i ? testPanel(s) : ''}
+      </div>`).join('') || '<div class="empty">まだの文はありません 🎉</div>'}</div>`;
+  document.getElementById('back').onclick = () => { player.stop(); state.view = 'list'; render(); };
+  document.getElementById('edit').onclick = () => { state.view = 'edit'; render(); };
+  bindModeSwitch();
+  $app.querySelectorAll('[data-level]').forEach((b) => { b.onclick = () => { state.level = b.dataset.level; state.reveal = new Set(); renderMemo(t); }; });
+  $app.querySelectorAll('[data-todo]').forEach((b) => { b.onclick = () => { state.onlyTodo = b.dataset.todo === 'true'; renderMemo(t); }; });
+  $app.querySelectorAll('.mcard').forEach((card) => {
+    const i = Number(card.dataset.i); const s = sents[i];
+    card.querySelector('[data-reveal]').onclick = () => { if (state.reveal.has(i)) state.reveal.delete(i); else state.reveal.add(i); renderMemo(t); };
+    card.querySelector('[data-say]').onclick = () => player.play({ sentences: sents, queue: [i], loopAll: false, rate: settings.rate, gap: 0, voice: pickVoice() }, {});
+    card.querySelector('[data-test]').onclick = () => { state.testing = state.testing && state.testing.i === i ? null : { i, result: null, text: '' }; renderMemo(t); if (state.testing) { const ta = $app.querySelector('#answer'); if (ta) ta.focus(); } };
+    card.querySelector('[data-self]').onclick = () => { $warn.hidden = true; store.toggleLearned(t.id, s); renderMemo(t); };
+    const ta = card.querySelector('#answer');
+    if (ta) {
+      ta.oninput = () => { state.testing.text = ta.value; };
+      const grade = () => {
+        const r = diffWords(s, ta.value);
+        state.testing.result = r; state.testing.text = ta.value;
+        if (r.perfect) store.setLearned(t.id, s, true);
+        renderMemo(t);
+      };
+      card.querySelector('#grade').onclick = grade;
+      ta.onkeydown = (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); grade(); } };
+    }
+    // 結果表示のときは textarea がないので、再挑戦・閉じるは別に結びつける
+    const retry = card.querySelector('#retry');
+    if (retry) retry.onclick = () => { state.testing = { i, result: null, text: '' }; renderMemo(t); const n = $app.querySelector('#answer'); if (n) n.focus(); };
+    const close = card.querySelector('#close');
+    if (close) close.onclick = () => { state.testing = null; renderMemo(t); };
+  });
+}
+
+function testPanel(sentence) {
+  const r = state.testing.result;
+  if (!r) return `<div class="tpanel"><div class="dateline">見ないで、思い出して書いてみましょう（大文字小文字や記号は気にしなくてOK）</div>
+    <textarea id="answer" rows="3" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="ここに英語を入力">${esc(state.testing.text)}</textarea>
+    <div class="mbtns"><button class="btn primary" id="grade">採点（Ctrl+Enter）</button><button class="btn" id="close">閉じる</button></div></div>`;
+  const parts = r.tokens.map((t) => t.type === 'ok' ? `<span class="w ok">${esc(t.orig)}</span>`
+    : t.type === 'wrong' ? `<span class="w wrong"><s>${esc(t.ans)}</s> → ${esc(t.orig)}</span>`
+    : t.type === 'missing' ? `<span class="w missing">＋${esc(t.orig)}</span>`
+    : `<span class="w extra"><s>${esc(t.ans)}</s></span>`).join(' ');
+  return `<div class="tpanel"><div class="score ${r.perfect ? 'pass' : ''}">${r.perfect ? '🎉 合格！暗記済みにしました' : `正解率 ${r.accuracy}%`}</div>
+    <div class="diff">${parts}</div>
+    ${r.perfect ? '' : '<div class="dateline">緑＝合っている　赤＝違う（→正しい形）　黄＝抜けていた単語　灰＝余分</div>'}
+    <div class="mbtns">${r.perfect ? '' : '<button class="btn primary" id="retry">もう一度</button>'}<button class="btn" id="close">閉じる</button></div></div>`;
+}
 
 function render() {
   ({ list: renderList, edit: renderEdit, play: renderPlay })[state.view]();

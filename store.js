@@ -54,6 +54,55 @@ export function buildQueue({ count, marked, mode, repeat, start }) {
   return idx.flatMap((i) => Array(Math.max(1, repeat)).fill(i));
 }
 
+
+// ---- 暗記：採点と隠し表示 ----
+const normWord = (w) => w.toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9']/g, '').replace(/^'+|'+$/g, '');
+
+// 原文と、思い出して書いた答えを単語ごとに比べる（大文字小文字・句読点・引用符の種類は無視）
+export function diffWords(original, answer) {
+  const O = original.split(/\s+/).filter((w) => normWord(w));
+  const A = answer.split(/\s+/).filter((w) => normWord(w));
+  const On = O.map(normWord), An = A.map(normWord);
+  const n = On.length, m = An.length;
+  const L = Array.from({ length: n + 1 }, () => Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    L[i][j] = On[i] === An[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  }
+  const pairs = [];
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (On[i] === An[j]) { pairs.push([i, j]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) i++;
+    else j++;
+  }
+  const tokens = [];
+  let pi = 0, pj = 0;
+  const gap = (ei, ej) => {
+    const og = O.slice(pi, ei), ag = A.slice(pj, ej);
+    const k = Math.min(og.length, ag.length);
+    for (let x = 0; x < k; x++) tokens.push({ type: 'wrong', orig: og[x], ans: ag[x] });
+    for (let x = k; x < og.length; x++) tokens.push({ type: 'missing', orig: og[x] });
+    for (let x = k; x < ag.length; x++) tokens.push({ type: 'extra', ans: ag[x] });
+  };
+  for (const [i, j] of pairs) { gap(i, j); tokens.push({ type: 'ok', orig: O[i] }); pi = i + 1; pj = j + 1; }
+  gap(n, m);
+  const matched = pairs.length;
+  const denom = Math.max(n, m);
+  return { tokens, accuracy: denom ? Math.round((matched / denom) * 100) : 0, perfect: n > 0 && matched === n && m === n };
+}
+
+// level 'initial': 頭文字だけ残す / 'cloze': 3語に1語（3文字以上）を伏せる
+export function maskSentence(sentence, level) {
+  const hide = (w, keepFirst) => {
+    let seen = false;
+    return w.replace(/[A-Za-z0-9]/g, (c) => { if (keepFirst && !seen) { seen = true; return c; } seen = true; return '_'; });
+  };
+  return sentence.split(/\s+/).map((w, i) => {
+    if (level === 'initial') return hide(w, true);
+    if (level === 'cloze') return i % 3 === 1 && w.replace(/[^A-Za-z0-9]/g, '').length >= 3 ? hide(w, false) : w;
+    return w;
+  }).join(' ');
+}
+
 const parse = (t, f) => { try { const v = JSON.parse(t); return v ?? f; } catch { return f; } };
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -63,7 +112,7 @@ export function createStore(storage) {
   const getTexts = () => {
     const v = parse(storage.getItem(KT), []);
     return Array.isArray(v) ? v.filter((t) => t && typeof t.id === 'string' && typeof t.body === 'string')
-      .map((t) => ({ id: t.id, title: typeof t.title === 'string' ? t.title : '', body: t.body, marks: Array.isArray(t.marks) ? t.marks.filter((m) => typeof m === 'string') : [], updatedAt: t.updatedAt || 0 })) : [];
+      .map((t) => ({ id: t.id, title: typeof t.title === 'string' ? t.title : '', body: t.body, marks: Array.isArray(t.marks) ? t.marks.filter((m) => typeof m === 'string') : [], learned: Array.isArray(t.learned) ? t.learned.filter((m) => typeof m === 'string') : [], updatedAt: t.updatedAt || 0 })) : [];
   };
   const getSettings = () => {
     const v = parse(storage.getItem(KS), null);
@@ -75,7 +124,7 @@ export function createStore(storage) {
       if (!String(body).trim()) return null;
       const all = getTexts();
       const cur = id && all.find((t) => t.id === id);
-      const t = { id: id || newId(), title: String(title).trim() || String(body).trim().slice(0, 24), body: String(body).trim(), marks: marks ?? (cur ? cur.marks : []), updatedAt: Date.now() };
+      const t = { id: id || newId(), title: String(title).trim() || String(body).trim().slice(0, 24), body: String(body).trim(), marks: marks ?? (cur ? cur.marks : []), learned: cur ? cur.learned : [], updatedAt: Date.now() };
       return write(KT, cur ? all.map((x) => (x.id === t.id ? t : x)) : [t, ...all]) ? t : null;
     },
     deleteText: (id) => write(KT, getTexts().filter((t) => t.id !== id)),
@@ -84,6 +133,17 @@ export function createStore(storage) {
       const has = t.marks.includes(sentence);
       t.marks = has ? t.marks.filter((m) => m !== sentence) : [...t.marks, sentence];
       return write(KT, all) ? !has : has;
+    },
+    setLearned(id, sentence, on) {
+      const all = getTexts(); const t = all.find((x) => x.id === id); if (!t) return false;
+      const has = t.learned.includes(sentence);
+      if (on === has) return has;
+      t.learned = on ? [...t.learned, sentence] : t.learned.filter((m) => m !== sentence);
+      return write(KT, all) ? on : has;
+    },
+    toggleLearned(id, sentence) {
+      const t = getTexts().find((x) => x.id === id); if (!t) return false;
+      return this.setLearned(id, sentence, !t.learned.includes(sentence));
     },
     saveSettings: (s) => write(KS, s),
     exportJSON: () => JSON.stringify({ exportedAt: new Date().toISOString(), texts: getTexts(), settings: getSettings() }, null, 2),
