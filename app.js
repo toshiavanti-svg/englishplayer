@@ -51,12 +51,12 @@ function renderList() {
   $app.innerHTML = `
     <h1>英語プレイヤー</h1>
     <button class="btn primary fab" id="new">＋ 新しい英語を入れる</button>
-    ${texts.length ? texts.map((t) => `
+    <div class="tlist">${texts.length ? texts.map((t) => `
       <button class="tcard" data-id="${t.id}">
         <div class="n">${esc(t.title)}</div>
         <div class="p">${esc(t.body.replace(/\s+/g, ' '))}</div>
         <div class="m">${splitSentences(t.body).length}文 ・ ★${t.marks.length}</div>
-      </button>`).join('') : '<div class="empty">まだありません。<br>自分で作った英語を貼り付けて、聴いてみましょう。</div>'}
+      </button>`).join('') : '<div class="empty">まだありません。<br>自分で作った英語を貼り付けて、聴いてみましょう。</div>'}</div>
     ${texts.length ? '<p><button class="btn" id="export">データを書き出す（バックアップ）</button></p>' : ''}
     <div class="dateline">データはこの端末の中だけに保存されます。</div>`;
   document.getElementById('new').onclick = () => { state.id = null; state.view = 'edit'; render(); };
@@ -75,7 +75,7 @@ function renderEdit() {
   player.stop();
   const t = state.id ? current() : null;
   $bar.hidden = true; document.body.classList.remove('hasbar');
-  $app.innerHTML = `
+  $app.innerHTML = `<div class="edit-wrap">
     <div class="top"><button class="btn" id="back">← 戻る</button><div class="t">${t ? '編集' : '新しい英語'}</div></div>
     <div class="card">
       <label for="title" style="margin-top:0">タイトル（なくてもOK）</label>
@@ -85,7 +85,7 @@ function renderEdit() {
       <div class="dateline" id="cnt"></div>
     </div>
     <button class="btn primary fab" id="save">保存して聴く</button>
-    ${t ? '<button class="btn del fab" id="del">この英語を削除</button>' : ''}`;
+    ${t ? '<button class="btn del fab" id="del">この英語を削除</button>' : ''}</div>`;
   const body = document.getElementById('body');
   const count = () => { document.getElementById('cnt').textContent = `${body.value.length}文字 ・ ${splitSentences(body.value).length}文`; };
   body.oninput = count; count();
@@ -119,6 +119,7 @@ function renderPlay() {
   $app.innerHTML = `
     <div class="top"><button class="btn" id="back">← 一覧</button><div class="t">${esc(t.title)}</div><button class="btn" id="edit">✎ 編集</button></div>
     ${!synth || !voices.length ? '<div class="hint">英語の声が見つかりません。iPhoneの「設定 → アクセシビリティ → 読み上げコンテンツ → 声」で英語の声を追加してください。</div>' : ''}
+    <div class="cols"><aside>
     <div class="card">
       <div class="srow"><div class="l">速さ</div>${pills('rate', SPEEDS, (v) => '×' + v)}</div>
       <div class="srow"><div class="l">各文をくり返す回数</div>${pills('repeat', REPEATS, (v) => v + '回')}</div>
@@ -127,12 +128,14 @@ function renderPlay() {
         <div class="pills"><button data-k="loopAll" data-v="false" class="${!settings.loopAll ? 'on' : ''}">終わる</button><button data-k="loopAll" data-v="true" class="${settings.loopAll ? 'on' : ''}">くり返す</button></div></div>
       ${voices.length ? `<div class="srow"><div class="l">声</div><select id="voice">${voices.map((v) => `<option value="${esc(v.voiceURI)}" ${voice && v.voiceURI === voice.voiceURI ? 'selected' : ''}>${esc(v.name)}（${esc(v.lang)}）</option>`).join('')}</select></div>` : ''}
     </div>
+    <div class="dateline kbd-hint" style="margin:0 2px 8px">キーボード：スペース＝再生/停止　↑↓＝文の移動　Enter＝その文を聴く　S＝★の切り替え</div>
+    </aside><section>
     <div class="dateline" style="margin:0 2px 8px">文をタップ＝その文を聴く　★＝くり返したい文（★のみ再生で使えます）</div>
     <div id="sents">${sents.map((s, i) => `
       <div class="sent ${i === state.cursor ? 'cur' : ''} ${i === state.now ? 'now' : ''}" data-i="${i}">
         <button class="star ${marked.has(i) ? 'on' : ''}" aria-label="★" aria-pressed="${marked.has(i)}">${marked.has(i) ? '★' : '☆'}</button>
         <button class="tx">${esc(s)}</button>
-      </div>`).join('')}</div>`;
+      </div>`).join('')}</div></section></div>`;
   renderBar(marked.size);
 
   document.getElementById('back').onclick = () => { state.view = 'list'; render(); };
@@ -182,6 +185,28 @@ function renderBar(markedCount) {
   $bar.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => { saveSettings({ mode: b.dataset.m }); renderBar(markedCount); }; });
   document.getElementById('play').onclick = () => { if (player.isPlaying()) player.stop(); else state.playFn(); };
 }
+
+// ---- キーボード（PC用）----
+function moveCursor(d) {
+  const rows = [...$app.querySelectorAll('.sent')];
+  if (!rows.length) return;
+  state.cursor = Math.max(0, Math.min(rows.length - 1, state.cursor + d));
+  rows.forEach((r, i) => r.classList.toggle('cur', i === state.cursor));
+  rows[state.cursor].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+document.addEventListener('keydown', (e) => {
+  if (state.view !== 'play' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  const row = () => $app.querySelector(`.sent[data-i="${state.cursor}"]`);
+  if (e.key === ' ') { e.preventDefault(); if (e.repeat) return; if (player.isPlaying()) player.stop(); else state.playFn(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); moveCursor(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); moveCursor(-1); }
+  else if (e.key === 'Enter') { e.preventDefault(); const r = row(); if (r) r.querySelector('.tx').click(); }
+  else if (e.key === 's' || e.key === 'S') { e.preventDefault(); const r = row(); if (r) r.querySelector('.star').click(); }
+});
+document.addEventListener('keyup', (e) => {
+  if (state.view === 'play' && e.key === ' ' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) e.preventDefault();
+});
 
 function render() {
   ({ list: renderList, edit: renderEdit, play: renderPlay })[state.view]();
