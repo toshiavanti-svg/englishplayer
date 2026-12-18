@@ -1,4 +1,4 @@
-export const DEFAULT_SETTINGS = { rate: 1, repeat: 1, gap: 1000, loopAll: false, mode: 'all', voiceURI: '' };
+export const DEFAULT_SETTINGS = { rate: 1, repeat: 1, gap: 1000, loopAll: false, mode: 'all', voiceURI: '', limit: 3 };
 
 const ABBR = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc', 'e.g', 'i.e', 'no', 'inc', 'ltd', 'u.s', 'a.m', 'p.m']);
 
@@ -103,6 +103,37 @@ export function maskSentence(sentence, level) {
   }).join(' ');
 }
 
+
+// ---- 日本語訳・瞬発ドリル ----
+// 日本語の行を、英語の文に上から順に当てはめる（空行は飛ばす）
+export function jaLinesToMap(sentences, text) {
+  const lines = String(text).replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const out = {};
+  sentences.forEach((s, i) => { if (lines[i]) out[s] = lines[i]; });
+  return out;
+}
+
+export function shuffle(arr, rand = Math.random) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
+// results: [{ i, ok, sec }]。limit 秒以内に言えたら「瞬時」。言えたが遅い＝slow、言えなかった＝miss
+export function summarizeDrill(results, limit) {
+  const said = results.filter((r) => r.ok);
+  const fast = said.filter((r) => r.sec <= limit);
+  const slow = said.filter((r) => r.sec > limit).map((r) => r.i);
+  const miss = results.filter((r) => !r.ok).map((r) => r.i);
+  return {
+    total: results.length, fast: fast.length,
+    pct: results.length ? Math.round((fast.length / results.length) * 100) : 0,
+    avg: said.length ? Math.round((said.reduce((a, r) => a + r.sec, 0) / said.length) * 10) / 10 : null,
+    slow, miss, retry: [...slow, ...miss].sort((a, b) => a - b),
+  };
+}
+
+const cleanJa = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'string' && x.trim()).map(([k, x]) => [k, x.trim()])) : {});
 const parse = (t, f) => { try { const v = JSON.parse(t); return v ?? f; } catch { return f; } };
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -112,7 +143,7 @@ export function createStore(storage) {
   const getTexts = () => {
     const v = parse(storage.getItem(KT), []);
     return Array.isArray(v) ? v.filter((t) => t && typeof t.id === 'string' && typeof t.body === 'string')
-      .map((t) => ({ id: t.id, title: typeof t.title === 'string' ? t.title : '', body: t.body, marks: Array.isArray(t.marks) ? t.marks.filter((m) => typeof m === 'string') : [], learned: Array.isArray(t.learned) ? t.learned.filter((m) => typeof m === 'string') : [], updatedAt: t.updatedAt || 0 })) : [];
+      .map((t) => ({ id: t.id, title: typeof t.title === 'string' ? t.title : '', body: t.body, marks: Array.isArray(t.marks) ? t.marks.filter((m) => typeof m === 'string') : [], learned: Array.isArray(t.learned) ? t.learned.filter((m) => typeof m === 'string') : [], ja: cleanJa(t.ja), updatedAt: t.updatedAt || 0 })) : [];
   };
   const getSettings = () => {
     const v = parse(storage.getItem(KS), null);
@@ -124,7 +155,7 @@ export function createStore(storage) {
       if (!String(body).trim()) return null;
       const all = getTexts();
       const cur = id && all.find((t) => t.id === id);
-      const t = { id: id || newId(), title: String(title).trim() || String(body).trim().slice(0, 24), body: String(body).trim(), marks: marks ?? (cur ? cur.marks : []), learned: cur ? cur.learned : [], updatedAt: Date.now() };
+      const t = { id: id || newId(), title: String(title).trim() || String(body).trim().slice(0, 24), body: String(body).trim(), marks: marks ?? (cur ? cur.marks : []), learned: cur ? cur.learned : [], ja: cur ? cur.ja : {}, updatedAt: Date.now() };
       return write(KT, cur ? all.map((x) => (x.id === t.id ? t : x)) : [t, ...all]) ? t : null;
     },
     deleteText: (id) => write(KT, getTexts().filter((t) => t.id !== id)),
@@ -145,6 +176,14 @@ export function createStore(storage) {
       const t = getTexts().find((x) => x.id === id); if (!t) return false;
       return this.setLearned(id, sentence, !t.learned.includes(sentence));
     },
+    setJaMany(id, map) {
+      const all = getTexts(); const t = all.find((x) => x.id === id); if (!t) return false;
+      const next = { ...t.ja };
+      for (const [k, v] of Object.entries(map)) { if (String(v).trim()) next[k] = String(v).trim(); else delete next[k]; }
+      t.ja = next;
+      return write(KT, all);
+    },
+    setJa(id, sentence, ja) { return this.setJaMany(id, { [sentence]: ja }); },
     saveSettings: (s) => write(KS, s),
     exportJSON: () => JSON.stringify({ exportedAt: new Date().toISOString(), texts: getTexts(), settings: getSettings() }, null, 2),
   };

@@ -1,4 +1,4 @@
-import { createStore, splitSentences, buildQueue, diffWords, maskSentence } from './store.js';
+import { createStore, splitSentences, buildQueue, diffWords, maskSentence, jaLinesToMap, shuffle, summarizeDrill } from './store.js';
 import { createPlayer } from './player.js';
 
 const store = createStore(localStorage);
@@ -6,7 +6,7 @@ const synth = window.speechSynthesis;
 const $app = document.getElementById('app');
 const $bar = document.getElementById('bar');
 const $warn = document.getElementById('warn');
-const state = { view: 'list', id: null, cursor: 0, now: -1, playing: false, memo: false, level: 'full', onlyTodo: false, reveal: new Set(), testing: null };
+const state = { view: 'list', id: null, cursor: 0, now: -1, playing: false, memo: false, drillOn: false, drill: null, drillScope: 'all', level: 'full', onlyTodo: false, reveal: new Set(), testing: null };
 let settings = store.getSettings();
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -60,7 +60,7 @@ function renderList() {
     ${texts.length ? '<p><button class="btn" id="export">データを書き出す（バックアップ）</button></p>' : ''}
     <div class="dateline">データはこの端末の中だけに保存されます。</div>`;
   document.getElementById('new').onclick = () => { state.id = null; state.view = 'edit'; render(); };
-  $app.querySelectorAll('.tcard').forEach((b) => { b.onclick = () => { state.id = b.dataset.id; state.cursor = 0; state.memo = false; state.testing = null; state.reveal = new Set(); state.view = 'play'; render(); }; });
+  $app.querySelectorAll('.tcard').forEach((b) => { b.onclick = () => { state.id = b.dataset.id; state.cursor = 0; state.memo = false; state.drillOn = false; state.drill = null; state.testing = null; state.reveal = new Set(); state.view = 'play'; render(); }; });
   const ex = document.getElementById('export');
   if (ex) ex.onclick = () => {
     const a = document.createElement('a');
@@ -108,14 +108,21 @@ const REPEATS = [1, 2, 3, 5, 10];
 const GAPS = [[0, 'なし'], [1000, '1秒'], [2000, '2秒'], [4000, '4秒']];
 const pills = (key, opts, fmt) => `<div class="pills">${opts.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, fmt ? fmt(o) : o]; return `<button data-k="${key}" data-v="${v}" class="${settings[key] === v ? 'on' : ''}">${l}</button>`; }).join('')}</div>`;
 
-const modeSwitch = () => `<div class="pills mswitch"><button data-memo="false" class="${!state.memo ? 'on' : ''}">🎧 聴く</button><button data-memo="true" class="${state.memo ? 'on' : ''}">🧠 暗記</button></div>`;
+const modeSwitch = () => `<div class="pills mswitch"><button data-memo="false" class="${!state.memo && !state.drillOn ? 'on' : ''}">🎧 聴く</button><button data-memo="true" class="${state.memo ? 'on' : ''}">🧠 暗記</button><button data-memo="drill" class="${state.drillOn ? 'on' : ''}">⚡ 瞬発</button></div>`;
 function bindModeSwitch() {
-  $app.querySelectorAll('[data-memo]').forEach((b) => { b.onclick = () => { state.memo = b.dataset.memo === 'true'; state.testing = null; player.stop(); renderPlay(); }; });
+  $app.querySelectorAll('[data-memo]').forEach((b) => {
+    b.onclick = () => {
+      const v = b.dataset.memo;
+      state.memo = v === 'true'; state.drillOn = v === 'drill'; state.drill = null; state.testing = null;
+      clearDrillTimer(); player.stop(); renderPlay();
+    };
+  });
 }
 
 function renderPlay() {
   const t = current();
   if (!t) { state.view = 'list'; render(); return; }
+  if (state.drillOn) { renderDrill(t); return; }
   if (state.memo) { renderMemo(t); return; }
   const sents = splitSentences(t.body);
   const marked = new Set(sents.map((s, i) => (t.marks.includes(s) ? i : -1)).filter((i) => i >= 0));
@@ -203,8 +210,16 @@ function moveCursor(d) {
   rows[state.cursor].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 document.addEventListener('keydown', (e) => {
-  if (state.view !== 'play' || state.memo || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (state.view !== 'play' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (state.drillOn) {
+    const d = state.drill;
+    if (!d || d.phase !== 'run') return;
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (e.repeat) return; const b = document.getElementById(d.stage === 'ask' ? 'said' : 'next'); if (b) b.click(); }
+    else if ((e.key === 'r' || e.key === 'R') && d.stage === 'ask') { e.preventDefault(); const b = document.getElementById('show'); if (b) b.click(); }
+    return;
+  }
+  if (state.memo) return;
   const row = () => $app.querySelector(`.sent[data-i="${state.cursor}"]`);
   if (e.key === ' ') { e.preventDefault(); if (e.repeat) return; if (player.isPlaying()) player.stop(); else state.playFn(); }
   else if (e.key === 'ArrowDown') { e.preventDefault(); moveCursor(1); }
@@ -238,10 +253,12 @@ function renderMemo(stale) {
       <div class="srow" style="margin-top:12px"><div class="l">表示</div><div class="pills">${LEVELS.map(([v, l]) => `<button data-level="${v}" class="${state.level === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
       <div class="srow"><div class="pills"><button data-todo="false" class="${!state.onlyTodo ? 'on' : ''}">全部の文</button><button data-todo="true" class="${state.onlyTodo ? 'on' : ''}">まだの文だけ</button></div></div>
     </div>
+    <button class="btn fab" id="goja" style="min-height:44px;font-size:14px">🇯🇵 日本語訳を入れる・直す（${sents.filter((s) => t.ja[s]).length}/${sents.length}）</button>
     ${learned.size === sents.length && sents.length ? '<div class="hint ok">全部暗記できました！ 🎉 日をあけて、もう一度テストしてみましょう。</div>' : ''}
     <div id="msents">${sents.map((s, i) => ({ s, i })).filter(({ s, i }) => !state.onlyTodo || !learned.has(s) || (state.testing && state.testing.i === i)).map(({ s, i }) => `
       <div class="mcard ${learned.has(s) ? 'done' : ''}" data-i="${i}">
         <div class="mtop"><span class="no">${i + 1}</span><span class="badge">${learned.has(s) ? '✓ 暗記済み' : 'まだ'}</span></div>
+        ${t.ja[s] ? `<div class="ja">${esc(t.ja[s])}</div>` : ''}
         <button class="mtext" data-reveal>${shown(s, i)}</button>
         <div class="mbtns">
           <button class="btn" data-say>🔊 聴く</button>
@@ -253,6 +270,7 @@ function renderMemo(stale) {
   document.getElementById('back').onclick = () => { player.stop(); state.view = 'list'; render(); };
   document.getElementById('edit').onclick = () => { state.view = 'edit'; render(); };
   bindModeSwitch();
+  document.getElementById('goja').onclick = () => { state.view = 'ja'; render(); };
   $app.querySelectorAll('[data-level]').forEach((b) => { b.onclick = () => { state.level = b.dataset.level; state.reveal = new Set(); renderMemo(t); }; });
   $app.querySelectorAll('[data-todo]').forEach((b) => { b.onclick = () => { state.onlyTodo = b.dataset.todo === 'true'; renderMemo(t); }; });
   $app.querySelectorAll('.mcard').forEach((card) => {
@@ -296,8 +314,150 @@ function testPanel(sentence) {
     <div class="mbtns">${r.perfect ? '' : '<button class="btn primary" id="retry">もう一度</button>'}<button class="btn" id="close">閉じる</button></div></div>`;
 }
 
+// ---- 日本語訳の入力 ----
+function renderJa() {
+  player.stop(); clearDrillTimer();
+  const t = current();
+  if (!t) { state.view = 'list'; render(); return; }
+  const sents = splitSentences(t.body);
+  $bar.hidden = true; document.body.classList.remove('hasbar');
+  $app.innerHTML = `<div class="edit-wrap">
+    <div class="top"><button class="btn" id="back">← 戻る</button><div class="t">日本語訳 ・ ${esc(t.title)}</div></div>
+    <div class="card">
+      <h2>まとめて貼り付け</h2>
+      <div class="dateline">日本語を1文1行で、英語と同じ順番に貼り付けて、下のボタンを押します。</div>
+      <textarea id="bulk" rows="6" placeholder="私の息子たちは18歳と15歳です。\n彼らが将来何をするのか、楽しみにしています。"></textarea>
+      <button class="btn primary fab" id="apply" style="margin:8px 0 0">上から順に当てはめる</button>
+    </div>
+    <div class="card"><h2>1文ずつ直す</h2>
+      ${sents.map((s, i) => `<div class="jarow"><div class="en">${i + 1}. ${esc(s)}</div><textarea data-s="${i}" rows="2" placeholder="日本語訳">${esc(t.ja[s] || '')}</textarea></div>`).join('')}
+    </div></div>`;
+  document.getElementById('back').onclick = () => { state.view = 'play'; render(); };
+  document.getElementById('apply').onclick = () => {
+    const map = jaLinesToMap(sents, document.getElementById('bulk').value);
+    if (!Object.keys(map).length) { warn('日本語を入力してください'); return; }
+    warn(store.setJaMany(t.id, map) ? '' : '保存できません（端末の容量を確認してください）');
+    renderJa();
+  };
+  $app.querySelectorAll('textarea[data-s]').forEach((ta) => {
+    ta.onchange = () => warn(store.setJa(t.id, sents[Number(ta.dataset.s)], ta.value) ? '' : '保存できません（端末の容量を確認してください）');
+  });
+}
+
+// ---- 瞬発（日本語 → 英語）----
+let drillTimer = null;
+const clearDrillTimer = () => { clearInterval(drillTimer); drillTimer = null; };
+const secs = (ms) => Math.round(ms / 100) / 10;
+
+function renderDrill(stale) {
+  const t = current() || stale;
+  clearDrillTimer(); player.stop();
+  $bar.hidden = true; document.body.classList.remove('hasbar');
+  const sents = splitSentences(t.body);
+  const withJa = sents.map((_, i) => i).filter((i) => t.ja[sents[i]]);
+  const learned = new Set(t.learned);
+  const d = state.drill;
+  const head = `<div class="top"><button class="btn" id="back">← 一覧</button><div class="t">${esc(t.title)}</div><button class="btn" id="edit">✎ 編集</button></div>${modeSwitch()}`;
+  const bindHead = () => {
+    document.getElementById('back').onclick = () => { clearDrillTimer(); state.view = 'list'; render(); };
+    document.getElementById('edit').onclick = () => { state.view = 'edit'; render(); };
+    bindModeSwitch();
+  };
+  const say = (i) => player.play({ sentences: sents, queue: [i], loopAll: false, rate: settings.rate, gap: 0, voice: pickVoice() }, {});
+  const start = (queue) => { state.drill = { phase: 'run', queue, p: 0, results: [], stage: 'ask', startAt: performance.now() }; renderDrill(t); };
+
+  if (!d || d.phase === 'setup') {
+    const todo = withJa.filter((i) => !learned.has(sents[i]));
+    $app.innerHTML = head + `
+      <div class="card">
+        <h2>日本語を見て、英語を言う練習</h2>
+        <div class="dateline">日本語が出たら、声に出して英語を言います。言えたら「言えた」を押すと、かかった時間が記録されます。</div>
+        <div class="srow" style="margin-top:12px"><div class="l">日本語訳がある文</div><b>${withJa.length} / ${sents.length}文</b></div>
+        ${withJa.length ? `
+        <div class="srow"><div class="l">出す文</div><div class="pills"><button data-scope="all" class="${state.drillScope === 'all' ? 'on' : ''}">全部（${withJa.length}）</button><button data-scope="todo" class="${state.drillScope === 'todo' ? 'on' : ''}">まだ暗記していない文（${todo.length}）</button></div></div>
+        <div class="srow"><div class="l">「瞬時」の目安</div><div class="pills">${[2, 3, 5].map((v) => `<button data-limit="${v}" class="${settings.limit === v ? 'on' : ''}">${v}秒以内</button>`).join('')}</div></div>
+        <button class="btn primary fab" id="go" style="margin:12px 0 0">⚡ スタート</button>` : '<div class="hint">まだ日本語訳がありません。下のボタンから入れてください。</div>'}
+        <button class="btn fab" id="goja" style="margin:8px 0 0">🇯🇵 日本語訳を入れる・直す</button>
+      </div>`;
+    bindHead();
+    document.getElementById('goja').onclick = () => { state.view = 'ja'; render(); };
+    $app.querySelectorAll('[data-scope]').forEach((b) => { b.onclick = () => { state.drillScope = b.dataset.scope; renderDrill(t); }; });
+    $app.querySelectorAll('[data-limit]').forEach((b) => { b.onclick = () => { saveSettings({ limit: Number(b.dataset.limit) }); renderDrill(t); }; });
+    const go = document.getElementById('go');
+    if (go) go.onclick = () => {
+      const pool = state.drillScope === 'todo' ? todo : withJa;
+      if (!pool.length) { warn('出せる文がありません。「全部」にしてください。'); return; }
+      warn(''); start(shuffle(pool));
+    };
+    return;
+  }
+
+  if (d.phase === 'result') {
+    const r = summarizeDrill(d.results, settings.limit);
+    const row = (i, tag) => `<div class="rrow"><div class="rj">${esc(t.ja[sents[i]] || '')}</div><div class="re">${esc(sents[i])}</div><span class="tag ${tag}">${tag === 'miss' ? '言えなかった' : (d.results.find((x) => x.i === i) || {}).sec + '秒'}</span></div>`;
+    $app.innerHTML = head + `
+      <div class="card">
+        <div class="score ${r.pct === 100 ? 'pass' : ''}">${r.pct === 100 ? '🎉 全部、瞬時に言えました！' : `${settings.limit}秒以内に言えた：${r.fast} / ${r.total}文`}</div>
+        <div class="pbar"><i style="width:${r.pct}%"></i></div>
+        <div class="dateline" style="margin-top:8px">言えた文の平均：${r.avg === null ? '—' : r.avg + '秒'}</div>
+      </div>
+      ${r.retry.length ? `<div class="card"><h2>もう少しの文</h2>${r.slow.map((i) => row(i, 'slow')).join('')}${r.miss.map((i) => row(i, 'miss')).join('')}</div>
+        <button class="btn primary fab" id="again">遅かった・言えなかった ${r.retry.length}文だけ、もう一度</button>` : ''}
+      <button class="btn fab" id="restart">最初から</button>`;
+    bindHead();
+    const again = document.getElementById('again'); if (again) again.onclick = () => start(shuffle(r.retry));
+    document.getElementById('restart').onclick = () => { state.drill = null; renderDrill(t); };
+    return;
+  }
+
+  // 実行中
+  const i = d.queue[d.p];
+  const total = d.queue.length;
+  const ja = t.ja[sents[i]];
+  const last = d.results[d.results.length - 1];
+  const fb = d.stage === 'fb';
+  $app.innerHTML = head + `
+    <div class="card drill">
+      <div class="row2"><span class="dateline">${d.p + 1} / ${total}</span><span class="dateline">目安 ${settings.limit}秒</span></div>
+      <div class="pbar"><i style="width:${(d.p / total) * 100}%"></i></div>
+      <div class="dq">${esc(ja)}</div>
+      ${fb ? `
+        <div class="dres ${last.ok ? (last.sec <= settings.limit ? 'fast' : 'slow') : 'miss'}">${last.ok ? (last.sec <= settings.limit ? `✓ ${last.sec}秒　瞬時に言えました` : `△ ${last.sec}秒　少し遅かった`) : '✕ 言えなかった'}</div>
+        <div class="den">${esc(sents[i])}</div>
+        <div class="mbtns"><button class="btn" id="hear">🔊 もう一度聴く</button><button class="btn primary" id="next">${d.p + 1 >= total ? '結果を見る' : '次へ'}</button></div>`
+      : `<div class="dtimer" id="dt">0.0秒</div>
+        <div class="mbtns"><button class="btn primary big" id="said">言えた</button><button class="btn big" id="show">答えを見る</button></div>`}
+    </div>
+    <div class="dateline kbd-hint">キーボード：Enter/スペース＝言えた・次へ　R＝答えを見る</div>`;
+  bindHead();
+  if (fb) {
+    document.getElementById('hear').onclick = () => say(i);
+    document.getElementById('next').onclick = () => {
+      d.p++; d.stage = 'ask';
+      if (d.p >= total) d.phase = 'result'; else d.startAt = performance.now();
+      renderDrill(t);
+    };
+  } else {
+    const dt = document.getElementById('dt');
+    drillTimer = setInterval(() => {
+      const el = document.getElementById('dt');
+      if (!el) { clearDrillTimer(); return; }
+      const s = secs(performance.now() - d.startAt);
+      el.textContent = s.toFixed(1) + '秒';
+      el.classList.toggle('over', s > settings.limit);
+    }, 100);
+    const finish = (ok) => {
+      d.results.push({ i, ok, sec: secs(performance.now() - d.startAt) });
+      d.stage = 'fb'; renderDrill(t); say(i);
+    };
+    document.getElementById('said').onclick = () => finish(true);
+    document.getElementById('show').onclick = () => finish(false);
+  }
+}
+
 function render() {
-  ({ list: renderList, edit: renderEdit, play: renderPlay })[state.view]();
+  clearDrillTimer();
+  ({ list: renderList, edit: renderEdit, play: renderPlay, ja: renderJa })[state.view]();
   window.scrollTo(0, 0);
 }
 render();
