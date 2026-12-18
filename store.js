@@ -4,10 +4,21 @@ const ABBR = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', '
 
 // 英文を文に分ける。改行は必ず区切り。略語・小数・小文字で続く場合は区切らない
 export function splitSentences(text) {
+  // 1) 行をつなぐ：文の途中の改行（本やPDFの折り返し）は空白にする。
+  //    . ? ! で終わった行のあと、または空行のあとだけを段落の区切りにする
+  const paras = [];
+  let buf = '';
+  for (const raw of String(text).replace(/\r/g, '').split('\n')) {
+    const line = raw.trim();
+    if (!line) { if (buf) paras.push(buf); buf = ''; continue; }
+    buf = buf ? buf + ' ' + line : line;
+    if (/[.!?]["')\]”’]*$/.test(buf)) { paras.push(buf); buf = ''; }
+  }
+  if (buf) paras.push(buf);
+
+  // 2) 段落ごとに文へ分ける。略語・小数・小文字で続く場合は区切らない
   const out = [];
-  for (const line of String(text).replace(/\r/g, '').split('\n')) {
-    const s = line.trim();
-    if (!s) continue;
+  for (const s of paras) {
     let start = 0;
     for (let i = 0; i < s.length; i++) {
       if (!/[.!?]/.test(s[i])) continue;

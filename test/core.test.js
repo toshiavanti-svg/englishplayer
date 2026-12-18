@@ -18,7 +18,7 @@ test('splitSentences: abbreviations, decimals, lowercase continuation', () => {
 });
 test('splitSentences: quotes, newlines, blank, no terminator', () => {
   assert.deepEqual(splitSentences('He said "Go." Then left.'), ['He said "Go."', 'Then left.']);
-  assert.deepEqual(splitSentences('Line one\nLine two. Next\r\n\r\nLast'), ['Line one', 'Line two.', 'Next', 'Last']);
+  assert.deepEqual(splitSentences('Line one\nLine two. Next\r\n\r\nLast'), ['Line one Line two.', 'Next', 'Last']);
   assert.deepEqual(splitSentences('   \n  '), []);
   assert.deepEqual(splitSentences('Wait... what? Really?!'), ['Wait...', 'what?', 'Really?!']);
 });
@@ -81,4 +81,22 @@ test('store: texts CRUD, marks by sentence, settings, corrupt data', () => {
   assert.deepEqual(createStore(st).getSettings(), DEFAULT_SETTINGS);
   assert.equal(createStore(fakeStorage({ failSet: true })).saveText({ title: 'a', body: 'b' }), null);
   assert.equal(s.saveText({ title: '', body: '  ' }), null);
+});
+
+test('splitSentences: hard-wrapped text (pasted from a book/PDF) joins lines into sentences', () => {
+  const wrapped = `My sons are eighteen and fifteen years old. 
+I’m excited to see what they’ll do in the 
+future. As a father, I want them to believe 
+in themselves and try new things without 
+being afraid of failure. I hope they find 
+something they love doing and use their 
+skills to help others. Of course, my work is 
+important to me. But I also want everyone 
+in my family to enjoy their lives and do 
+what makes them happy.`;
+  const s = splitSentences(wrapped);
+  assert.equal(s.length, 6);
+  assert.equal(s[1], 'I’m excited to see what they’ll do in the future.');
+  assert.equal(s[5], 'But I also want everyone in my family to enjoy their lives and do what makes them happy.');
+  assert.deepEqual(splitSentences('Title\n\nFirst line. Second.\nThird.'), ['Title', 'First line.', 'Second.', 'Third.']);
 });
